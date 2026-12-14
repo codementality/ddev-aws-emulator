@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+#ddev-generated
+## Description: Create the AWS emulator's default public and private buckets
+## Usage: aws-emulator-buckets
+## Example: "ddev aws-emulator-buckets"
+
+# The emulator keeps everything in memory, so this is run again every time the
+# web container starts, and after an emulator-only restart (the web container
+# does not notice that).
+#
+# public:  anonymous s3:GetObject on every object, for a Drupal public files
+#          replacement. Nothing else is public.
+# private: no public access at all; signed requests and presigned URLs only.
+#
+# Bucket names come from AWS_EMULATOR_PUBLIC_BUCKET and
+# AWS_EMULATOR_PRIVATE_BUCKET (defaults: public, private).
+
+set -eu -o pipefail
+
+public_bucket="${AWS_EMULATOR_PUBLIC_BUCKET:-public}"
+private_bucket="${AWS_EMULATOR_PRIVATE_BUCKET:-private}"
+
+create_bucket() {
+  local bucket="$1"
+  if aws s3api head-bucket --bucket "${bucket}" >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! aws s3api create-bucket --bucket "${bucket}" >/dev/null 2>&1; then
+    # Another run may have created it in between.
+    aws s3api head-bucket --bucket "${bucket}" >/dev/null
+  fi
+}
+
+# Public bucket
+create_bucket "${public_bucket}"
+aws s3api put-public-access-block --bucket "${public_bucket}" \
+  --public-access-block-configuration \
+  '{"BlockPublicAcls":false,"IgnorePublicAcls":false,"BlockPublicPolicy":false,"RestrictPublicBuckets":false}' \
+  >/dev/null
+policy="$(mktemp)"
+trap 'rm -f "${policy}"' EXIT
+cat > "${policy}" <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PublicReadGetObject",
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::${public_bucket}/*"
+    }
+  ]
+}
+EOF
+aws s3api put-bucket-policy --bucket "${public_bucket}" \
+  --policy "file://${policy}" >/dev/null
+
+# Private bucket
+create_bucket "${private_bucket}"
+aws s3api put-public-access-block --bucket "${private_bucket}" \
+  --public-access-block-configuration \
+  '{"BlockPublicAcls":true,"IgnorePublicAcls":true,"BlockPublicPolicy":true,"RestrictPublicBuckets":true}' \
+  >/dev/null
+
+echo "aws-emulator: buckets ready: ${public_bucket} (public), ${private_bucket} (private)"

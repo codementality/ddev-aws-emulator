@@ -1,0 +1,102 @@
+#ddev-generated
+# AWS Emulator: a local emulator of the AWS APIs
+# (https://github.com/aws/aws-emulator), as a standalone service in the project.
+#
+# This add-on adds the `aws-emulator` service, installs AWS CLI v2 in the
+# `web` image, and sets the emulator's endpoint and region in `web`'s
+# environment. Point the code that needs it at the endpoint below.
+#
+# The emulator serves HTTPS only. The DDEV router talks HTTP to the containers
+# of a project, so the container runs a one-process bridge (socat, port 8080)
+# that forwards to the emulator over TLS. The router publishes the bridge as
+# https://s3.<project>.ddev.site, with DDEV's own certificate.
+#
+# Override any value in .ddev/.env.aws-emulator, e.g.:
+#   ddev dotenv set .ddev/.env.aws-emulator --aws-emulator-telemetry=on
+services:
+  aws-emulator:
+    container_name: ddev-${DDEV_SITENAME}-aws-emulator
+    hostname: aws-emulator
+
+    # No published image exists, so the image is built here, on `ddev start`,
+    # from aws-emulator/Dockerfile. The `-built` suffix is the marker DDEV uses
+    # to tell two services built from the same base image apart.
+    image: ${AWS_EMULATOR_BASE_IMAGE:-public.ecr.aws/amazonlinux/amazonlinux:2023-minimal}-${DDEV_SITENAME}-aws-emulator-built
+    build:
+      context: aws-emulator
+      args:
+        AWS_EMULATOR_BASE_IMAGE: ${AWS_EMULATOR_BASE_IMAGE:-public.ecr.aws/amazonlinux/amazonlinux:2023-minimal}
+
+    restart: "no"
+
+    # No host port. The service is reached through the DDEV router, the way
+    # every other project service is: two projects can run it at once, and the
+    # URL does not change. The router speaks HTTP to project containers, so it
+    # connects to the bridge port; the emulator's own TLS port stays on
+    # loopback inside this container.
+    expose:
+      - "${AWS_EMULATOR_BRIDGE_PORT:-8080}"
+
+    environment:
+      EMULATOR_PORT: ${AWS_EMULATOR_PORT:-9297}
+      EMULATOR_BRIDGE_PORT: ${AWS_EMULATOR_BRIDGE_PORT:-8080}
+      # DDEV routes this hostname to the bridge port inside the container. The
+      # first label is `s3` on purpose: the emulator routes an unsigned request
+      # (a public file fetch) by the service name in the host.
+      VIRTUAL_HOST: s3.${DDEV_HOSTNAME}
+      HTTPS_EXPOSE: ${DDEV_ROUTER_HTTPS_PORT:-443}:${AWS_EMULATOR_BRIDGE_PORT:-8080}
+      # The emulator reports usage to AWS by default. Off unless turned on.
+      EMULATOR_TELEMETRY: ${AWS_EMULATOR_TELEMETRY:-off}
+
+    volumes:
+      # The per-run credentials and certificate (emulator_credentials, config,
+      # ca.pem, truststore.p12) are written into .ddev/.aws/<port>/. DDEV
+      # mounts the project into `web` at /var/www/html and .ddev at
+      # /mnt/ddev_config, so code there reads the same files without `web`
+      # being modified, and the host reads them straight from the project tree.
+      - "./.aws:/home/emulator/.aws/emulator"
+
+    # Run as the host user: the emulator writes into a host directory now, so
+    # on Linux the uid inside the container has to be the one that owns it.
+    user: "${DDEV_UID:-1000}:${DDEV_GID:-1000}"
+
+    # The entrypoint touches this file once the health route answers and the
+    # bridge is listening, which together are the readiness signal. `ddev start`
+    # waits on it.
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/aws-emulator-ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+      start_period: 5s
+
+    # These two labels let DDEV find the container: commands like
+    # `ddev exec -s aws-emulator` depend on them.
+    labels:
+      com.ddev.site-name: ${DDEV_SITENAME}
+      com.ddev.approot: ${DDEV_APPROOT}
+
+    x-ddev:
+      describe-info: |
+        Endpoint:   https://s3.${DDEV_HOSTNAME}
+        Account:    000000000000  Region: us-east-1
+        Config dir: .ddev/.aws/${AWS_EMULATOR_PORT:-9297} (also /var/www/html/.ddev/.aws/${AWS_EMULATOR_PORT:-9297} in web)
+        Version:    ddev exec -s aws-emulator aws-emulator -v
+        Telemetry:  ${AWS_EMULATOR_TELEMETRY:-off}
+
+  # The AWS CLI and SDKs in web find the emulator through these. No key values
+  # here: they change every start, so the credentials file stays the source and
+  # AWS_SHARED_CREDENTIALS_FILE points at it (the current-run symlink the
+  # emulator maintains).
+  web:
+    environment:
+      AWS_ENDPOINT_URL: https://s3.${DDEV_HOSTNAME}
+      AWS_REGION: us-east-1
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_SHARED_CREDENTIALS_FILE: /mnt/ddev_config/.aws/current/emulator_credentials
+      AWS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
+      AWS_DISABLE_HOST_PREFIX_INJECTION: "true"
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_EMULATOR_PUBLIC_BUCKET: ${AWS_EMULATOR_PUBLIC_BUCKET:-public}
+      AWS_EMULATOR_PRIVATE_BUCKET: ${AWS_EMULATOR_PRIVATE_BUCKET:-private}
+      AWS_EMULATOR_BRIDGE_PORT: ${AWS_EMULATOR_BRIDGE_PORT:-8080}

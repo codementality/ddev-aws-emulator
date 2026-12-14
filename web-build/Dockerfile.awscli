@@ -1,0 +1,25 @@
+#ddev-generated
+# The AWS CLI v2, for talking to the emulator from the web container.
+# Architecture-aware, and pinned like the emulator: bump AWS_CLI_VERSION
+# deliberately. Versions are the tags on github.com/aws/aws-cli; the archive is
+# at awscli.amazonaws.com/awscli-exe-linux-<arch>-<version>.zip.
+ARG AWS_CLI_VERSION="2.43.7"
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=x86_64 ;; \
+      arm64) arch=aarch64 ;; \
+      *) echo "aws-cli: unsupported architecture '$(dpkg --print-architecture)'" >&2; exit 1 ;; \
+    esac; \
+    packages=""; \
+    command -v unzip >/dev/null 2>&1 || packages="${packages} unzip"; \
+    command -v groff >/dev/null 2>&1 || packages="${packages} groff-base"; \
+    if [ -n "${packages}" ]; then \
+      apt-get update; \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${packages}; \
+    fi; \
+    tmp="$(mktemp -d)"; \
+    curl -fsSL -o "${tmp}/awscliv2.zip" \
+      "https://awscli.amazonaws.com/awscli-exe-linux-${arch}-${AWS_CLI_VERSION}.zip"; \
+    unzip -q "${tmp}/awscliv2.zip" -d "${tmp}"; \
+    "${tmp}/aws/install"; \
+    rm -rf "${tmp}"
